@@ -162,10 +162,21 @@ impl State {
         }
     }
 
-    fn recalculate_voting_state(&self) -> Result<VotingRegistrationState> {
+    fn recalculate_voting_state(&self, new_epoch: u64) -> Result<VotingRegistrationState> {
         let drep_stake = self.drep_stake.values().sum();
 
-        let committee_usize = self.conway_voting.get_conway_params()?.committee.members.len();
+        // The ledger ratifies with the epoch that just ended as current epoch and ignores
+        // members whose term is over (expiration epoch < current epoch). The DRep pulser
+        // that ratifies at the start of `new_epoch` was started at the start of the previous
+        // epoch, with that epoch as `dpCurrentEpoch` (`Cardano.Ledger.Conway.Governance.DRepPulser`),
+        // which becomes `reCurrentEpoch`, checked against each member's expiration in
+        // `committeeAcceptedRatio` (`Cardano.Ledger.Conway.Rules.Ratify`).
+        let ratification_epoch = new_epoch.saturating_sub(1);
+        let committee_usize = self
+            .conway_voting
+            .get_conway_params()?
+            .committee
+            .count_members_active_at(ratification_epoch);
         let committee = committee_usize
             .try_into()
             .map_err(|e| anyhow!("Commitee size: conversion usize -> u64 failed, {e}"))?;
@@ -196,7 +207,7 @@ impl State {
         if self.current_era >= Era::Conway {
             // Last chance to print actual votes; later they'll be cleaned
             self.conway_voting.log_conway_voting_stats(new_block.epoch);
-            let voting_state = self.recalculate_voting_state()?;
+            let voting_state = self.recalculate_voting_state(new_block.epoch)?;
             let ratified = self.conway_voting.finalize_conway_voting(
                 new_block,
                 &voting_state,
@@ -268,5 +279,56 @@ impl State {
     /// Get a mutable reference to the conway voting state
     pub fn get_conway_voting_mut(&mut self) -> &mut ConwayVoting {
         &mut self.conway_voting
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use acropolis_common::{
+        hash::Hash, protocol_params::ConwayParams, rational_number::RationalNumber, Committee,
+        Credential,
+    };
+    use std::collections::HashMap as StdHashMap;
+
+    /// Preview committee after the epoch-994 update: four members whose term ends at 1007
+    /// (never removed) and three whose term ends at 1356.
+    fn state_with_preview_committee() -> State {
+        let member = |byte: u8, expiration_epoch: u64| {
+            (
+                Credential::ScriptHash(Hash::new([byte; 28])),
+                expiration_epoch,
+            )
+        };
+        let params = ConwayParams {
+            committee: Committee {
+                members: StdHashMap::from([
+                    member(1, 1007),
+                    member(2, 1007),
+                    member(3, 1007),
+                    member(4, 1007),
+                    member(5, 1356),
+                    member(6, 1356),
+                    member(7, 1356),
+                ]),
+                threshold: RationalNumber::new(2, 3),
+            },
+            ..Default::default()
+        };
+        let mut state = State::default();
+        state.conway_voting.update_parameters(&Some(params), false);
+        state
+    }
+
+    #[test]
+    fn committee_size_uses_the_epoch_that_just_ended() -> Result<()> {
+        let state = state_with_preview_committee();
+
+        // Ratification at the start of 1008 is done for epoch 1007: members expiring at
+        // 1007 are still in their term.
+        assert_eq!(state.recalculate_voting_state(1008)?.committee_size(), 7);
+        // Ratification at the start of 1009 is done for epoch 1008: they are not.
+        assert_eq!(state.recalculate_voting_state(1009)?.committee_size(), 3);
+        Ok(())
     }
 }
