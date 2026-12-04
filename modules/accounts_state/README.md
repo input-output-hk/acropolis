@@ -31,7 +31,7 @@ Koios returns at most 1000 rows per request, so page with `offset`:
 
 ```shell
 KOIOS=https://preview.koios.rest/api/v1   # or https://api.koios.rest/api/v1 for mainnet
-LAST_EPOCH=1200
+LAST_EPOCH=1497
 {
   echo "epoch,reserves,treasury,deposits"
   for offset in 0 1000 2000; do

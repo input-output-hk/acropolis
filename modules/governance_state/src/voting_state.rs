@@ -84,6 +84,11 @@ impl VotingRegistrationState {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn committee_size(&self) -> u64 {
+        self.committee_size
+    }
+
     /// Returns protocol parameter types, needed to determine voting thresholds for
     /// the parameter(s) updates.
     fn get_protocol_param_types(&self, p: &ProtocolParamUpdate) -> ProtocolParamType {
@@ -131,7 +136,7 @@ impl VotingRegistrationState {
         if p.pool_pledge_influence.is_some()
             || p.maximum_epoch.is_some()
             || p.desired_number_of_stake_pools.is_some()
-            || p.execution_costs.is_some()
+            || p.cost_models_for_script_languages.is_some()
             || p.collateral_percentage.is_some()
         {
             result |= ProtocolParamType::TechnicalGroup;
@@ -426,9 +431,64 @@ impl AggregatedVotesOutcome {
 mod tests {
     use super::*;
     use acropolis_common::{
-        protocol_params::ProtocolVersion, Anchor, CommitteeChange, Constitution,
-        HardForkInitiationAction, NewConstitutionAction, StakeAddress, UpdateCommitteeAction,
+        drep::DRepVotingThresholds, protocol_params::ProtocolVersion, Anchor, CommitteeChange,
+        Constitution, CostModels, ExUnitPrices, HardForkInitiationAction, NewConstitutionAction,
+        ParameterChangeAction, ProtocolParamUpdate, StakeAddress, UpdateCommitteeAction,
     };
+
+    fn parameter_change(update: ProtocolParamUpdate) -> ProposalProcedure {
+        ProposalProcedure {
+            gov_action: GovernanceAction::ParameterChange(ParameterChangeAction {
+                previous_action_id: None,
+                protocol_param_update: Box::new(update),
+                script_hash: None,
+            }),
+            ..hard_fork()
+        }
+    }
+
+    fn params_with_distinct_drep_group_thresholds() -> ConwayParams {
+        ConwayParams {
+            d_rep_voting_thresholds: DRepVotingThresholds {
+                pp_network_group: RationalNumber::new(1, 10),
+                pp_economic_group: RationalNumber::new(2, 10),
+                pp_technical_group: RationalNumber::new(3, 10),
+                pp_governance_group: RationalNumber::new(4, 10),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn cost_models_change_needs_technical_group_drep_threshold() {
+        let update = ProtocolParamUpdate {
+            cost_models_for_script_languages: Some(CostModels {
+                plutus_v1: None,
+                plutus_v2: None,
+                plutus_v3: None,
+            }),
+            ..Default::default()
+        };
+        let thresholds = VotingRegistrationState::default().get_action_thresholds(
+            &parameter_change(update),
+            &params_with_distinct_drep_group_thresholds(),
+        );
+        assert_eq!(thresholds.drep, RationalNumber::new(3, 10));
+    }
+
+    #[test]
+    fn execution_prices_change_needs_economic_group_drep_threshold_only() {
+        let update = ProtocolParamUpdate {
+            execution_costs: Some(ExUnitPrices::default()),
+            ..Default::default()
+        };
+        let thresholds = VotingRegistrationState::default().get_action_thresholds(
+            &parameter_change(update),
+            &params_with_distinct_drep_group_thresholds(),
+        );
+        assert_eq!(thresholds.drep, RationalNumber::new(2, 10));
+    }
 
     fn hard_fork() -> ProposalProcedure {
         ProposalProcedure {

@@ -1942,6 +1942,10 @@ impl Committee {
     pub fn is_empty(&self) -> bool {
         self.members.is_empty()
     }
+
+    pub fn count_members_active_at(&self, epoch: u64) -> usize {
+        self.members.values().filter(|&&expiration_epoch| expiration_epoch >= epoch).count()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -2448,6 +2452,33 @@ mod tests {
     use crate::hash::Hash;
     use anyhow::Result;
     use test_case::test_case;
+
+    #[test]
+    fn committee_members_past_their_term_are_not_active() {
+        let member = |byte: u8, expiration_epoch: u64| {
+            (
+                Credential::ScriptHash(Hash::new([byte; 28])),
+                expiration_epoch,
+            )
+        };
+        let committee = Committee {
+            members: HashMap::from([
+                member(1, 1007),
+                member(2, 1007),
+                member(3, 1007),
+                member(4, 1007),
+                member(5, 1356),
+                member(6, 1356),
+                member(7, 1356),
+            ]),
+            threshold: RationalNumber::new(2, 3),
+        };
+
+        assert_eq!(committee.count_members_active_at(1007), 7);
+        assert_eq!(committee.count_members_active_at(1008), 3);
+        assert_eq!(committee.count_members_active_at(1095), 3);
+        assert_eq!(committee.count_members_active_at(1357), 0);
+    }
 
     #[test]
     fn era_order() -> Result<()> {
